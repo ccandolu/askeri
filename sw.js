@@ -1,4 +1,5 @@
-const path=new URL(self.registration.scope).pathname, key="gozcu-web:"+path+":v1.1";
+const path = new URL(self.registration.scope).pathname,
+  key = "gozcu-web:" + path + ":v2.0";
 self.oninstall = (e) =>
   e.waitUntil(
     caches
@@ -9,6 +10,10 @@ self.oninstall = (e) =>
           "index.html",
           "style.css",
           "app.js",
+          "field.js",
+          "field.css",
+          "satellite.min.js",
+          "proj4.js",
           "lucide.min.js",
           "leaflet.css",
           "leaflet.js",
@@ -28,17 +33,26 @@ self.oninstall = (e) =>
         ]),
       ),
   );
-self.onactivate=e=>e.waitUntil(self.clients.claim());
-self.onfetch=e=>{
- if(e.request.method!=="GET")return;
- e.respondWith((async()=>{
- const cache=await caches.open(key);
- const hit=await cache.match(e.request,{ignoreSearch:e.request.mode==="navigate"});
- if(hit)return hit;
- if(e.request.url.startsWith("https://s3.amazonaws.com/elevation-tiles-prod/")){
- const area=await caches.open("gozcu-regions:"+path);
- const tile=await area.match(e.request);if(tile)return tile;
- }
- return fetch(e.request)
- })())
-}
+self.onactivate = (e) => e.waitUntil(self.clients.claim());
+self.onfetch = (e) => {
+  if (e.request.method !== "GET") return;
+  e.respondWith(
+    (async () => {
+      const cache = await caches.open(key);
+      const hit = await cache.match(e.request, {
+        ignoreSearch: e.request.mode === "navigate",
+      });
+      if (hit) return hit;
+      if (
+        e.request.url.startsWith(
+          "https://s3.amazonaws.com/elevation-tiles-prod/",
+        )
+      ) {
+        const area = await caches.open("gozcu-regions:" + path);
+        const tile = await area.match(e.request);
+        if (tile) return tile;
+      }
+      return fetch(e.request);
+    })(),
+  );
+};

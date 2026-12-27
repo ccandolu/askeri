@@ -19,8 +19,17 @@ const $ = (s) => document.querySelector(s),
       .replaceAll(">", "&gt;"),
   D = $("dialog"),
   S = byId("sheet"),
-  get = (k, d) => JSON.parse(localStorage.getItem("gozcu:"+new URL(".", location.href).pathname+k) || "null") ?? d,
-  put = (k, v) => localStorage.setItem("gozcu:"+new URL(".", location.href).pathname+k, JSON.stringify(v)),
+  get = (k, d) =>
+    JSON.parse(
+      localStorage.getItem(
+        "gozcu:" + new URL(".", location.href).pathname + k,
+      ) || "null",
+    ) ?? d,
+  put = (k, v) =>
+    localStorage.setItem(
+      "gozcu:" + new URL(".", location.href).pathname + k,
+      JSON.stringify(v),
+    ),
   fmt = (p) =>
     p
       .slice(0, 2)
@@ -34,7 +43,7 @@ const $ = (s) => document.querySelector(s),
   rad = Math.PI / 180;
 let full = false,
   page = 0,
-  mode = get("mode", 0),
+  mode = get("workmode", 0),
   watch = null,
   fix,
   marker,
@@ -50,27 +59,9 @@ let full = false,
   measuring = false,
   selected = [],
   power = get("power", false);
-const modesList = [
-    "Keşif",
-    "Dağcılık",
-    "Kamp",
-    "Yürüyüş",
-    "Afet",
-    "Deniz",
-    "Bisiklet",
-    "Gece",
-  ],
-  mi = [
-    "binoculars",
-    "mountain",
-    "tent",
-    "footprints",
-    "life-buoy",
-    "ship",
-    "bike",
-    "moon",
-  ];
-document.body.className = get("theme", "");
+const modesList = ["FIELD", "SURVIVAL", "RESCUE", "TRAINING"],
+  mi = ["scan", "tent", "life-buoy", "graduation-cap"];
+document.body.className = get("skin", "tac");
 function cleanup() {
   clean();
   clean = () => {};
@@ -220,7 +211,9 @@ async function cacheArea() {
     if (!navigator.serviceWorker?.controller)
       return msg("HTTPS üzerinden açıp sayfayı yenileyin.");
     let p = map.project(center(), 11).divideBy(256).floor(),
-      c = await caches.open("gozcu-regions:"+new URL(".", location.href).pathname);
+      c = await caches.open(
+        "gozcu-regions:" + new URL(".", location.href).pathname,
+      );
     for (let i = -1; i < 2; i++)
       for (let j = -1; j < 2; j++) await c.add(dem(p.x + i, p.y + j));
     msg("Arazi kaydedildi.");
@@ -259,7 +252,14 @@ function coordinates() {
   }
   sheet(
     "Harita merkezi",
-    box("WGS84<br><b>" + fmt(p) + "</b><hr>MGRS<br><b>" + m + "</b>") +
+    box(
+      "WGS84<br><b>" +
+        fmt(p) +
+        "</b><hr>MGRS<br><b>" +
+        m +
+        "</b><hr>" +
+        extraCoord(p),
+    ) +
       '<input id="target" placeholder="Enlem, boylam veya MGRS">' +
       btn("search", "Git", "go()") +
       btn("bookmark", "Nokta kaydet", "pin()") +
@@ -337,6 +337,12 @@ const geo = navigator.geolocation;
 async function stopGps() {
   let w = watch;
   watch = null;
+  fix = null;
+  if (marker) {
+    marker.remove();
+    marker = null;
+  }
+  panel();
   if (w != null && w !== -1) await geo.clearWatch(w);
   update();
 }
@@ -357,6 +363,7 @@ async function gps() {
   function got(pos) {
     if (!pos) return fail();
     fix = pos;
+    telemetry(pos);
     let c = pos.coords,
       p = [c.latitude, c.longitude];
     if (first) {
@@ -392,6 +399,7 @@ async function gps() {
   }
 }
 function toggle() {
+  eventLog(record ? "Rota durduruldu" : "Rota başlatıldı");
   if (record) {
     record = false;
     if (track.length) {
@@ -576,7 +584,8 @@ function sos() {
   let l = get("last", null);
   sheet(
     "Acil durum",
-    '<p>Bu ekran otomatik çağrı veya bildirim göndermez.</p><a href="tel:112"><button class="wide sos">112’yi ara</button></a>' +
+    btn("heart-pulse", "Sağlık kartı", "healthCard()") +
+      '<p>Bu ekran otomatik çağrı veya bildirim göndermez.</p><a href="tel:112"><button class="wide sos">112’yi ara</button></a>' +
       box(
         l
           ? "Son GPS kaydı<br><b>" +
@@ -635,7 +644,11 @@ function sensors() {
     roll = e.gamma?.toFixed(1) ?? "—";
     if (heading != null) {
       byId("dial").style.transform = "rotate(" + -heading + "deg)";
-      byId("heading").textContent = (Math.round(heading) % 360) + "°";
+      byId("heading").textContent =
+        (Math.round(heading) % 360) +
+        "° · " +
+        (Math.round((heading * 6400) / 360) % 6400) +
+        " mil";
     }
   }
   function motion(e) {
@@ -700,6 +713,7 @@ async function camera() {
       "<canvas hidden></canvas><p>GPS damgası için önce konum alın. Fotoğrafı cihazınıza indirin.</p>",
   );
   let v = $("video");
+  cameraHUD(v);
   try {
     let s = await navigator.mediaDevices.getUserMedia({
       video: { facingMode: { ideal: "environment" } },
@@ -794,15 +808,20 @@ async function weather() {
         await fetch(
           "https://api.open-meteo.com/v1/forecast" +
             q +
-            "&current=temperature_2m,wind_speed_10m,precipitation,relative_humidity_2m,surface_pressure,uv_index",
+            "&current=temperature_2m,wind_speed_10m,precipitation,relative_humidity_2m,surface_pressure,uv_index,apparent_temperature,visibility",
         )
       ).json(),
       c = r.current;
+    savePressure(p, c);
     el.innerHTML =
       box(
         "<h1>" +
           c.temperature_2m +
-          " °C</h1>Rüzgâr " +
+          " °C</h1>Hissedilen " +
+          c.apparent_temperature +
+          " °C · Görüş " +
+          (c.visibility / 1000).toFixed(1) +
+          " km<br>Rüzgâr " +
           c.wind_speed_10m +
           " km/sa<br>Yağış " +
           c.precipitation +
@@ -860,6 +879,17 @@ const tools = [
   ["flashlight", "Fener", camera],
   ["timer", "Kronometre", clock],
   ["mountain", "3D Arazi", terrain3D],
+  ["cpu", "Sistem", diagnose],
+  ["satellite", "ISS", orbit],
+  ["heart-pulse", "Sağlık kartı", healthCard],
+  ["graduation-cap", "Eğitim", training],
+  ["radio", "Mors", morse],
+  ["files", "Rapor", report],
+  ["waves", "Depremler", quakes],
+  ["audio-lines", "Medya", mediaLog],
+  ["id-card", "Kimlik", identity],
+  ["chart-line", "Blackbox", blackbox],
+  ["clock", "Dünya saati", world],
 ];
 function clock() {
   let start = Date.now();
@@ -881,7 +911,7 @@ function clock() {
 }
 function checklist() {
   let a = get(
-    "gear" + mode,
+    "kit2" + mode,
     [
       "Su",
       "Yiyecek",
@@ -891,7 +921,7 @@ function checklist() {
       "İlk yardım çantası",
       [
         "Dürbün",
-        "Kask",
+        "Çadır",
         "Çadır",
         "Yağmurluk",
         "Düdük",
@@ -903,11 +933,11 @@ function checklist() {
   );
   window.tick = (i, b) => {
     a[i][1] = b;
-    put("gear" + mode, a);
+    put("kit2" + mode, a);
   };
   window.addItem = () => {
     if (byId("item").value.trim()) a.push([byId("item").value, false]);
-    put("gear" + mode, a);
+    put("kit2" + mode, a);
     checklist();
   };
   sheet(
@@ -998,8 +1028,8 @@ function modes() {
 }
 function setMode(i) {
   mode = i;
-  put("mode", i);
-  document.body.className = i === 7 ? "red" : get("theme", "");
+  put("workmode", i);
+  eventLog(modesList[i]);
   closeSheet();
   tab(0);
 }
@@ -1007,7 +1037,7 @@ function settings() {
   sheet(
     "Ayarlar",
     '<h3>Görünüm</h3><div class="actions">' +
-      ["Açık", "Koyu", "Kırmızı"]
+      ["Arctic", "Tactical", "Night", "Desert", "Black"]
         .map((n, i) => btn("", n, "theme(" + i + ")"))
         .join("") +
       "</div>" +
@@ -1022,27 +1052,28 @@ function settings() {
         "GPS’i durdur",
         "if(record)toggle();stopGps();closeSheet()",
       ) +
+      btn("lock", "Ekran kilidi", "lockSettings()") +
       btn("layout-grid", "Kısayolları düzenle", "custom()") +
       btn(
         "download",
         "Yerel verileri dışa aktar",
         "download('gozcu.json',JSON.stringify({pins,saved,notes,track}))",
       ) +
-      "<p>Gözcü 1.0 · Kayıtlar bu cihazda tutulur. Harita ve hava servisleri görüntülenen bölgeyi alabilir. Veriler şifresizdir.</p>",
+      "<p>Gözcü 2.0 · Kayıtlar bu cihazda tutulur. Harita ve hava servisleri görüntülenen bölgeyi alabilir. Veriler şifresizdir.</p>",
   );
 }
 function theme(i) {
-  document.body.className = ["", "dark", "red"][i];
-  put("theme", document.body.className);
+  document.body.className = ["", "tac", "red", "sand", "black"][i];
+  put("skin", document.body.className);
 }
 const favorites = () =>
   get(
-    "fav" + mode,
+    "workfav" + mode,
     [
-      [0, 1, 2, 3, 4, 5],
-      [0, 10, 2, 3, 5, 8],
-      [8, 4, 2, 13, 6, 1],
-      [3, 0, 2, 5, 6, 8],
+      [0, 1, 2, 15, 17, 16],
+      [8, 4, 2, 13, 3, 20],
+      [11, 18, 7, 22, 9, 6],
+      [19, 20, 0, 7, 14, 5],
       [11, 7, 9, 13, 0, 8],
       [0, 2, 4, 7, 3, 9],
       [3, 2, 14, 8, 5, 9],
@@ -1069,7 +1100,7 @@ function custom() {
       btn(
         "save",
         "Kaydet",
-        "put('fav'+mode,[...S.querySelectorAll('input:checked')].map(e=>+e.value));closeSheet();tab(0)",
+        "put('workfav'+mode,[...S.querySelectorAll('input:checked')].map(e=>+e.value));closeSheet();tab(0)",
       ),
   );
 }
@@ -1083,6 +1114,10 @@ function grid(a) {
   );
 }
 const guide = [
+  [
+    "İlk yardım · Bildirim",
+    "Türkiye’de acil yardım için 112’yi arayın veya birinden aramasını isteyin. Uygulamadaki SOS paneli kendiliğinden bildirim yapmaz. Kaynak — Sağlık Bakanlığı, İlk Yardımın Temel Uygulamaları.",
+  ],
   [
     "Yola çıkmadan",
     "Bölgeyi indir. Uçak modundayken haritayı açarak kapsamı kontrol et. Ekip planında dönüş saatini ve buluşma noktasını paylaş.",
@@ -1101,7 +1136,7 @@ const guide = [
   ],
   [
     "Kamp hazırlığı",
-    "Kamp modunu aç. Çanta listene uyku sistemi, zemin örtüsü ve atık torbası ekle. Alanın kullanım kurallarını kontrol et.",
+    "SURVIVAL modunu aç. Çanta listene uyku sistemi, zemin örtüsü ve atık torbası ekle. Alanın kullanım kurallarını kontrol et.",
   ],
   [
     "Dönüş izi",
@@ -1158,8 +1193,10 @@ function tab(i) {
       grid(favorites()),
     "",
     "<h2>Saha araçları</h2>" + grid(tools.map((_, i) => i)),
-    '<h2>Saha rehberi</h2><input placeholder="Çevrimdışı ara" oninput="filterGuide(this.value)"><div id="articles"></div>',
+    grid([19, 20, 8]) +
+      '<h2>Saha rehberi</h2><input placeholder="Çevrimdışı ara" oninput="filterGuide(this.value)"><div id="articles"></div>',
     "<h2>Arşiv</h2>" +
+      grid([21, 23, 25]) +
       btn("route", "Rotalarım · " + saved.length, "routes()") +
       btn("notebook-pen", "Günlük · " + notes.length, "journal()") +
       "<h2>Noktalar</h2>" +
@@ -1187,7 +1224,7 @@ function tab(i) {
   icons();
   window.scrollTo(0, 0);
 }
-if (mode === 7) document.body.className = "red";
+initField();
 tab(0);
 draw();
 if ("serviceWorker" in navigator)
